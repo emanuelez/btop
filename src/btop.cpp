@@ -212,8 +212,12 @@ void clean_quit(int sig) {
 	}
 
 #ifdef GPU_SUPPORT
-	Gpu::Nvml::shutdown();
-	Gpu::Rsmi::shutdown();
+	#if defined(__linux__)
+		Gpu::Nvml::shutdown();
+		Gpu::Rsmi::shutdown();
+	#elif defined(APPLE_GPU_SUPPORT)
+		Gpu::AppleGpu::shutdown();
+	#endif
 #endif
 
 	Config::write();

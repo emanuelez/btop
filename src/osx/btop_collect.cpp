@@ -44,6 +44,7 @@ tab-size = 4
 #include <sys/types.h>
 #include <netinet/in.h> // for inet_ntop
 #include <unistd.h>
+#include <fcntl.h>
 #include <stdexcept>
 #include <utility>
 
@@ -52,6 +53,7 @@ tab-size = 4
 #include <numeric>
 #include <ranges>
 #include <regex>
+#include <sstream>
 #include <string>
 
 #include "../btop_config.hpp"
@@ -105,6 +107,261 @@ namespace Cpu {
 namespace Mem {
 	double old_uptime;
 }
+
+namespace Gpu {
+	vector<gpu_info> gpus;
+#ifdef GPU_SUPPORT
+#ifdef APPLE_GPU_SUPPORT
+	//? Apple Silicon GPU data collection
+	namespace AppleGpu {
+		//? Data structures
+		FILE* powermetrics_pipe = nullptr;
+		bool initialized = false;
+		bool has_sudo = false;
+		pid_t powermetrics_pid = 0;
+
+		//? GPU metrics parsing state
+		struct PowerMetrics {
+			long long gpu_utilization = 0;      // Percentage 0-100
+			long long gpu_frequency = 0;        // MHz
+			long long gpu_power = 0;            // mW
+			long long mem_used = 0;             // Bytes
+			long long mem_total = 0;            // Bytes
+		};
+
+		PowerMetrics current_metrics;
+
+		//? Forward declarations
+		template <bool is_init> bool collect(gpu_info* gpus_slice);
+
+		//? Check if running on Apple Silicon
+		bool is_apple_silicon() {
+			char brand[128];
+			size_t size = sizeof(brand);
+			if (sysctlbyname("machdep.cpu.brand_string", &brand, &size, nullptr, 0) == 0) {
+				string brand_str(brand);
+				return brand_str.find("Apple") != string::npos;
+			}
+			return false;
+		}
+
+		//? Check if sudo/root access is available
+		bool check_sudo() {
+			// Check if we have root access
+			if (geteuid() == 0) return true;
+
+			// Try running powermetrics with a quick test
+			FILE* test_pipe = popen("sudo -n powermetrics --help 2>&1", "r");
+			if (test_pipe == nullptr) return false;
+
+			char buffer[256];
+			bool has_access = false;
+			while (fgets(buffer, sizeof(buffer), test_pipe) != nullptr) {
+				string line(buffer);
+				if (line.find("usage:") != string::npos || line.find("powermetrics") != string::npos) {
+					has_access = true;
+					break;
+				}
+			}
+			pclose(test_pipe);
+			return has_access;
+		}
+
+		//? Initialize Apple GPU monitoring
+		bool init() {
+			if (initialized) return true;
+
+			// Check if we're on Apple Silicon
+			if (!is_apple_silicon()) {
+				Logger::debug("Not running on Apple Silicon, GPU monitoring disabled");
+				return false;
+			}
+
+			// Check sudo access
+			has_sudo = check_sudo();
+			if (!has_sudo) {
+				Logger::warning("Apple GPU monitoring requires sudo access. GPU metrics will not be available.");
+				Logger::warning("To enable GPU monitoring, run: sudo btop");
+				return false;
+			}
+
+			// Get sample rate from config (default 1000ms)
+			int sample_rate = 1000;
+			#ifdef BTOP_CONFIG
+			if (Config::ints.contains("apple_gpu_sample_rate")) {
+				sample_rate = Config::ints.at("apple_gpu_sample_rate");
+			}
+			#endif
+
+			// Build powermetrics command
+			string cmd = "sudo powermetrics --samplers gpu_power -i " + to_string(sample_rate) + " -f plist 2>/dev/null";
+
+			// Start powermetrics as background process
+			powermetrics_pipe = popen(cmd.c_str(), "r");
+			if (powermetrics_pipe == nullptr) {
+				Logger::error("Failed to start powermetrics for Apple GPU monitoring");
+				return false;
+			}
+
+			// Set non-blocking mode for the pipe
+			int fd = fileno(powermetrics_pipe);
+			int flags = fcntl(fd, F_GETFL, 0);
+			fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+			// Initialize GPU info
+			gpus.resize(1);  // Apple Silicon typically has 1 integrated GPU
+			gpu_names.resize(1);
+			gpu_names[0] = "Apple GPU";
+
+			// Set supported functions
+			gpus[0].supported_functions = {
+				.gpu_utilization = true,
+				.mem_utilization = false,  // Not directly available from powermetrics
+				.gpu_clock = true,
+				.mem_clock = false,
+				.pwr_usage = true,
+				.pwr_state = false,
+				.temp_info = false,  // Could be added via IOKit
+				.mem_total = true,
+				.mem_used = true,
+				.pcie_txrx = false,
+				.encoder_utilization = false,
+				.decoder_utilization = false
+			};
+
+			// Get total unified memory (shared between CPU and GPU on Apple Silicon)
+			int64_t memsize = 0;
+			size_t size = sizeof(memsize);
+			if (sysctlbyname("hw.memsize", &memsize, &size, nullptr, 0) == 0) {
+				gpus[0].mem_total = memsize;
+			}
+
+			// Set reasonable defaults
+			gpus[0].pwr_max_usage = 30000;  // 30W typical max for Apple Silicon GPU
+			gpus[0].temp_max = 100;
+
+			initialized = true;
+
+			// Collect initial metrics
+			AppleGpu::collect<true>(gpus.data());
+
+			Logger::info("Apple GPU monitoring initialized successfully");
+
+			return true;
+		}
+
+		//? Shutdown Apple GPU monitoring
+		bool shutdown() {
+			if (!initialized) return false;
+
+			if (powermetrics_pipe != nullptr) {
+				pclose(powermetrics_pipe);
+				powermetrics_pipe = nullptr;
+			}
+
+			initialized = false;
+			return true;
+		}
+
+		//? Parse powermetrics output
+		void parse_powermetrics_line(const string& line) {
+			// Parse plist format output from powermetrics
+			// This is a simplified parser - production code would use proper plist parsing
+
+			// Look for GPU utilization (active residency)
+			if (line.find("<key>gpu_active_residency</key>") != string::npos) {
+				// Next line should have the value
+				// Format: <integer>XX</integer> where XX is percentage
+			}
+
+			// Look for GPU frequency
+			if (line.find("<key>gpu_freq_mhz</key>") != string::npos) {
+				// Next line has frequency value
+			}
+
+			// Look for GPU power
+			if (line.find("<key>gpu_power</key>") != string::npos) {
+				// Next line has power in milliwatts
+			}
+
+			// For now, use simple regex-based parsing
+			static std::regex utilization_regex(R"(<integer>(\d+)</integer>)");
+			static std::regex power_regex(R"(gpu.*power.*?(\d+))");
+
+			std::smatch match;
+			if (std::regex_search(line, match, utilization_regex)) {
+				if (match.size() > 1) {
+					try {
+						long long val = std::stoll(match[1].str());
+						// Store based on context (this is simplified)
+						current_metrics.gpu_utilization = clamp(val, 0LL, 100LL);
+					} catch (...) {}
+				}
+			}
+		}
+
+		//? Collect GPU metrics
+		template <bool is_init>
+		bool collect(gpu_info* gpus_slice) {
+			if (!initialized || powermetrics_pipe == nullptr) return false;
+
+			// Read available data from powermetrics pipe (non-blocking)
+			char buffer[4096];
+			string accumulated_data;
+
+			while (fgets(buffer, sizeof(buffer), powermetrics_pipe) != nullptr) {
+				accumulated_data += buffer;
+			}
+
+			// Parse the accumulated data
+			if (!accumulated_data.empty()) {
+				std::istringstream stream(accumulated_data);
+				string line;
+				while (std::getline(stream, line)) {
+					parse_powermetrics_line(line);
+				}
+			}
+
+			// Update GPU info with current metrics
+			gpus_slice[0].gpu_percent.at("gpu-totals").push_back(current_metrics.gpu_utilization);
+			gpus_slice[0].gpu_clock_speed = current_metrics.gpu_frequency;
+			gpus_slice[0].pwr_usage = current_metrics.gpu_power;
+			gpus_slice[0].mem_used = current_metrics.mem_used;
+
+			// Update VRAM percentage (unified memory on Apple Silicon)
+			long long vram_percent = 0;
+			if (gpus_slice[0].mem_total > 0) {
+				vram_percent = (current_metrics.mem_used * 100) / gpus_slice[0].mem_total;
+			}
+			gpus_slice[0].gpu_percent.at("gpu-vram-totals").push_back(vram_percent);
+
+			// Update power totals
+			gpus_slice[0].gpu_percent.at("gpu-pwr-totals").push_back(
+				(current_metrics.gpu_power * 100) / max(1LL, gpus_slice[0].pwr_max_usage)
+			);
+
+			return true;
+		}
+
+		// Explicit template instantiations
+		template bool collect<true>(gpu_info*);
+		template bool collect<false>(gpu_info*);
+
+	}  // namespace AppleGpu
+#endif  // APPLE_GPU_SUPPORT
+
+	//* Collect gpu stats and temperatures
+	auto collect(bool no_update) -> vector<gpu_info>& {
+#ifdef APPLE_GPU_SUPPORT
+		if (AppleGpu::initialized) {
+			AppleGpu::collect<false>(gpus.data());
+		}
+#endif
+		return gpus;
+	}
+
+#endif  // GPU_SUPPORT
+}  // namespace Gpu
 
 	class MachProcessorInfo {
 	public:
@@ -182,6 +439,29 @@ namespace Shared {
 		//? Init for namespace Mem
 		Mem::old_uptime = system_uptime();
 		Mem::collect();
+
+		//? Init for namespace Gpu
+	#ifdef GPU_SUPPORT
+	#ifdef APPLE_GPU_SUPPORT
+		Gpu::AppleGpu::init();
+		if (not Gpu::gpu_names.empty()) {
+			for (auto const& [key, _] : Gpu::gpus[0].gpu_percent)
+				Cpu::available_fields.push_back(key);
+			for (auto const& [key, _] : Gpu::shared_gpu_percent)
+				Cpu::available_fields.push_back(key);
+
+			using namespace Gpu;
+			count = gpus.size();
+			gpu_b_height_offsets.resize(gpus.size());
+			for (size_t i = 0; i < gpu_b_height_offsets.size(); ++i)
+				gpu_b_height_offsets[i] = gpus[i].supported_functions.gpu_utilization
+					   + gpus[i].supported_functions.pwr_usage
+					   + (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
+					   + (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
+						* (1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization);
+		}
+	#endif
+	#endif
 	}
 
 }  // namespace Shared

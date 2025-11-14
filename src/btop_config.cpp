@@ -215,6 +215,13 @@ namespace Config {
 		{"rsmi_measure_pcie_speeds",
 								"#* Measure PCIe throughput on AMD cards, may impact performance on certain cards."},
 		{"gpu_mirror_graph",	"#* Horizontally mirror the GPU graph."},
+	#ifdef APPLE_GPU_SUPPORT
+		{"apple_gpu_enabled",	"#* Enable Apple Silicon GPU monitoring."},
+		{"apple_gpu_show_processes", "#* Show per-process GPU usage (requires enhanced privileges)."},
+		{"apple_gpu_require_sudo", "#* Require sudo access for GPU monitoring (disable for limited mode)."},
+		{"apple_gpu_sample_rate", "#* Sample rate for powermetrics in milliseconds."},
+		{"apple_gpu_power_unit", "#* Power display unit: \"watts\" or \"milliwatts\"."},
+	#endif
 		{"custom_gpu_name0",	"#* Custom gpu0 model name, empty string to disable."},
 		{"custom_gpu_name1",	"#* Custom gpu1 model name, empty string to disable."},
 		{"custom_gpu_name2",	"#* Custom gpu2 model name, empty string to disable."},
@@ -258,7 +265,10 @@ namespace Config {
 		{"custom_gpu_name3", ""},
 		{"custom_gpu_name4", ""},
 		{"custom_gpu_name5", ""},
-		{"show_gpu_info", "Auto"}
+		{"show_gpu_info", "Auto"},
+	#ifdef APPLE_GPU_SUPPORT
+		{"apple_gpu_power_unit", "watts"}
+	#endif
 	#endif
 	};
 	std::unordered_map<std::string_view, string> stringsTmp;
@@ -313,7 +323,12 @@ namespace Config {
 	#ifdef GPU_SUPPORT
 		{"nvml_measure_pcie_speeds", true},
 		{"rsmi_measure_pcie_speeds", true},
-		{"gpu_mirror_graph", true}
+		{"gpu_mirror_graph", true},
+	#ifdef APPLE_GPU_SUPPORT
+		{"apple_gpu_enabled", true},
+		{"apple_gpu_show_processes", false},
+		{"apple_gpu_require_sudo", true}
+	#endif
 	#endif
 	};
 	std::unordered_map<std::string_view, bool> boolsTmp;
@@ -327,7 +342,10 @@ namespace Config {
 		{"selected_depth", 0},
 		{"proc_start", 0},
 		{"proc_selected", 0},
-		{"proc_last_selected", 0}
+		{"proc_last_selected", 0},
+	#ifdef APPLE_GPU_SUPPORT
+		{"apple_gpu_sample_rate", 1000}
+	#endif
 	};
 	std::unordered_map<std::string_view, int> intsTmp;
 
